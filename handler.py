@@ -11,23 +11,29 @@ COMFY_HOST = "127.0.0.1:8188"
 INPUT_DIR = "/comfyui/input"
 OUTPUT_DIR = "/comfyui/output"
 WORKFLOW_PATH = "/workflow_minimax_h3.json"
+COMFY_LOG = "/tmp/comfyui_boot.log"
 
 os.makedirs(INPUT_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# ComfyUIのエラー内容がRunPodのLogsに表示されるよう、標準出力・エラー出力をそのまま出す
+# ComfyUIの出力をすべてログファイルに記録して起動
+log_file = open(COMFY_LOG, "w", encoding="utf-8")
 comfy_proc = subprocess.Popen(
-    ["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188"]
+    ["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188"],
+    stdout=log_file,
+    stderr=subprocess.STDOUT
 )
 
 def wait_for_comfy():
     for i in range(180):
-        # 途中でComfyUIがクラッシュしていたら即座に知らせる
         if comfy_proc.poll() is not None:
-            raise RuntimeError(f"ComfyUI exited early with code {comfy_proc.returncode}")
+            log_file.flush()
+            with open(COMFY_LOG, "r", encoding="utf-8", errors="ignore") as f:
+                boot_err = f.read()[-1500:]
+            raise RuntimeError(f"ComfyUI exited early (code {comfy_proc.returncode}):\n{boot_err}")
         try:
             urllib.request.urlopen(f"http://{COMFY_HOST}/system_stats", timeout=2)
-            print(f"ComfyUI started successfully in {i}s")
+            print(f"ComfyUI started successfully in {i}s", flush=True)
             return True
         except Exception:
             time.sleep(1)
