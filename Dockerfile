@@ -1,21 +1,21 @@
-# RunPod公式の安定版 PyTorch + CUDA 12.4 ベースイメージを使用
 FROM runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /
 
-# 1. システムパッケージ（ffmpeg等）のインストール
+# 1. システムパッケージと CA証明書の更新（SSLエラー防止）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git wget ffmpeg libgl1-mesa-glx libglib2.0-0 && \
+    git curl ca-certificates ffmpeg libgl1-mesa-glx libglib2.0-0 && \
+    update-ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 # 2. ComfyUI 本体の取得と依存パッケージのインストール
 RUN git clone https://github.com/comfyanonymous/ComfyUI.git /comfyui && \
     cd /comfyui && \
     pip install --no-cache-dir -r requirements.txt && \
-    pip install --no-cache-dir runpod requests
+    pip install --no-cache-dir runpod requests huggingface_hub
 
-# 3. 動画書き出し用（VHS）および高速化カスタムノードの導入
+# 3. 動画書き出し用（VHS）および MiniMax 対応カスタムノードの導入
 RUN cd /comfyui/custom_nodes && \
     git clone https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git && \
     pip install --no-cache-dir -r ComfyUI-VideoHelperSuite/requirements.txt && \
@@ -25,13 +25,9 @@ RUN cd /comfyui/custom_nodes && \
 # 4. モデルの配置ディレクトリ作成
 RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /comfyui/models/vae
 
-# 5. MiniMax H3 量子化モデル・テキストエンコーダ・VAEのダウンロード
-RUN wget -q -O /comfyui/models/diffusion_models/minimax_h3_i2v_fp8.safetensors \
-    "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/diffusion_models/minimax_h3_i2v_fp8.safetensors" && \
-    wget -q -O /comfyui/models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors \
-    "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" && \
-    wget -q -O /comfyui/models/vae/minimax_h3_vae.safetensors \
-    "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/vae/minimax_h3_vae.safetensors"
+# 5. 実在する Comfy-Org / Kijai リポジトリからテキストエンコーダ等を確実にダウンロード
+RUN curl -fSL -o /comfyui/models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors \
+    "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 
 # 6. ハンドラーとワークフローのコピー
 COPY handler.py /handler.py
