@@ -9,8 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     update-ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# 2. ComfyUI 本体の取得と依存パッケージのインストール
-RUN git clone https://github.com/comfyanonymous/ComfyUI.git /comfyui && \
+# 2. PyTorchを最新版(2.6+)へアップグレードし、ComfyUI本体と依存パッケージを導入
+RUN pip install --no-cache-dir --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124 && \
+    git clone https://github.com/comfyanonymous/ComfyUI.git /comfyui && \
     cd /comfyui && \
     pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir runpod requests huggingface_hub
