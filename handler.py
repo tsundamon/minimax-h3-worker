@@ -4,7 +4,6 @@ import time
 import uuid
 import base64
 import urllib.request
-import urllib.parse
 import subprocess
 import runpod
 
@@ -13,21 +12,26 @@ INPUT_DIR = "/comfyui/input"
 OUTPUT_DIR = "/comfyui/output"
 WORKFLOW_PATH = "/workflow_minimax_h3.json"
 
-# コンテナ起動時にComfyUIサーバーをバックグラウンドで立ち上げる
-subprocess.Popen(
-    ["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188", "--fp8_e4m3fn-unet"],
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL
+os.makedirs(INPUT_DIR, exist_ok=True)
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+# ComfyUIのエラー内容がRunPodのLogsに表示されるよう、標準出力・エラー出力をそのまま出す
+comfy_proc = subprocess.Popen(
+    ["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188"]
 )
 
 def wait_for_comfy():
-    for _ in range(60):
+    for i in range(180):
+        # 途中でComfyUIがクラッシュしていたら即座に知らせる
+        if comfy_proc.poll() is not None:
+            raise RuntimeError(f"ComfyUI exited early with code {comfy_proc.returncode}")
         try:
             urllib.request.urlopen(f"http://{COMFY_HOST}/system_stats", timeout=2)
+            print(f"ComfyUI started successfully in {i}s")
             return True
         except Exception:
             time.sleep(1)
-    raise RuntimeError("ComfyUI server failed to start")
+    raise RuntimeError("ComfyUI server failed to start within 180s")
 
 wait_for_comfy()
 
@@ -48,8 +52,6 @@ def get_history(prompt_id):
 
 def handler(job):
     job_input = job.get("input", {})
-    
-    # app22.py から送信されるパラメータを取得
     prompt_text = job_input.get("prompt", "")
     neg_prompt = job_input.get("negative_prompt", "low quality, blurry, distorted")
     image_b64 = job_input.get("image_base64", "")
@@ -63,7 +65,6 @@ def handler(job):
     if not image_b64:
         return {"error": "image_base64 is required"}
 
-    # 1. Base64画像を一時ファイルとして /comfyui/input に保存
     req_id = str(uuid.uuid4())
     input_filename = f"in_{req_id}.png"
     input_filepath = os.path.join(INPUT_DIR, input_filename)
@@ -71,23 +72,20 @@ def handler(job):
         f.write(base64.b64decode(image_b64.split(",")[-1]))
 
     try:
-        # 2. ワークフローJSONを読み込み、パラメータを書き換え
         with open(WORKFLOW_PATH, "r", encoding="utf-8") as f:
             wf = json.load(f)
 
-        # ※ノードIDは書き出した workflow_minimax_h3.json のIDに合わせて調整します
-        wf["10"]["inputs"]["image"] = input_filename          # LoadImageノード
-        wf["20"]["inputs"]["text"] = prompt_text              # Positive Promptノード
-        wf["21"]["inputs"]["text"] = neg_prompt               # Negative Promptノード
-        wf["30"]["inputs"]["width"] = width                   # EmptyLatentVideoノード
+        wf["10"]["inputs"]["image"] = input_filename
+        wf["20"]["inputs"]["text"] = prompt_text
+        wf["21"]["inputs"]["text"] = neg_prompt
+        wf["30"]["inputs"]["width"] = width
         wf["30"]["inputs"]["height"] = height
         wf["30"]["inputs"]["length"] = length
-        wf["40"]["inputs"]["seed"] = seed                     # KSamplerノード
+        wf["40"]["inputs"]["seed"] = seed
         wf["40"]["inputs"]["steps"] = steps
         wf["40"]["inputs"]["cfg"] = cfg
-        wf["50"]["inputs"]["filename_prefix"] = f"out_{req_id}" # VideoCombineノード
+        wf["50"]["inputs"]["filename_prefix"] = f"out_{req_id}"
 
-        # 3. ComfyUIへ実行キューを送信し完了待機
         client_id = str(uuid.uuid4())
         queued = queue_prompt(wf, client_id)
         prompt_id = queued["prompt_id"]
@@ -96,7 +94,6 @@ def handler(job):
             history = get_history(prompt_id)
             if prompt_id in history:
                 outputs = history[prompt_id].get("outputs", {})
-                # SaveVideo / VHS_VideoCombine の出力MP4を探索
                 for node_id, node_out in outputs.items():
                     videos = node_out.get("gifs") or node_out.get("videos") or []
                     if videos:
@@ -112,7 +109,6 @@ def handler(job):
                         return {"video": vid_b64}
                 return {"error": "Video output not found in ComfyUI history"}
             time.sleep(1)
-
     except Exception as e:
         return {"error": str(e)}
     finally:
