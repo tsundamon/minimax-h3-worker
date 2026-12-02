@@ -1,30 +1,39 @@
-# CUDA 12.4 + PyTorch 2.4+ 対応ベースイメージ
-FROM runpod/worker-comfyui:3.6.0-base
+# RunPod公式の安定版 PyTorch + CUDA 12.4 ベースイメージを使用
+FROM runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04
 
-WORKDIR /comfyui
+ENV DEBIAN_FRONTEND=noninteractive
+WORKDIR /
 
-# 1. ComfyUI本体を最新化（MiniMax H3ノード対応のため）
-RUN git pull origin master && \
-    pip install --no-cache-dir -r requirements.txt
+# 1. システムパッケージ（ffmpeg等）のインストール
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git wget ffmpeg libgl1-mesa-glx libglib2.0-0 && \
+    rm -rf /var/lib/apt/lists/*
 
-# 2. 高速化用カスタムノード（SageAttention / TeaCache等）の導入
-RUN cd custom_nodes && \
+# 2. ComfyUI 本体の取得と依存パッケージのインストール
+RUN git clone https://github.com/comfyanonymous/ComfyUI.git /comfyui && \
+    cd /comfyui && \
+    pip install --no-cache-dir -r requirements.txt && \
+    pip install --no-cache-dir runpod requests
+
+# 3. 動画書き出し用（VHS）および高速化カスタムノードの導入
+RUN cd /comfyui/custom_nodes && \
+    git clone https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git && \
+    pip install --no-cache-dir -r ComfyUI-VideoHelperSuite/requirements.txt && \
     git clone https://github.com/kijai/ComfyUI-KJNodes.git && \
     pip install --no-cache-dir -r ComfyUI-KJNodes/requirements.txt
 
-# 3. モデルの配置ディレクトリ作成
-RUN mkdir -p models/diffusion_models models/text_encoders models/vae models/audio_encoders
+# 4. モデルの配置ディレクトリ作成
+RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /comfyui/models/vae
 
-# 4. MiniMax H3 量子化モデル・テキストエンコーダ・VAEのダウンロード
-# ※実際のHuggingFaceリポジトリの正式ファイル名に合わせてURLを指定します
-RUN wget -q -O models/diffusion_models/minimax_h3_i2v_fp8.safetensors \
+# 5. MiniMax H3 量子化モデル・テキストエンコーダ・VAEのダウンロード
+RUN wget -q -O /comfyui/models/diffusion_models/minimax_h3_i2v_fp8.safetensors \
     "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/diffusion_models/minimax_h3_i2v_fp8.safetensors" && \
-    wget -q -O models/text_encoders/t5xxl_fp8_e4m3fn.safetensors \
+    wget -q -O /comfyui/models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors \
     "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" && \
-    wget -q -O models/vae/minimax_h3_vae.safetensors \
+    wget -q -O /comfyui/models/vae/minimax_h3_vae.safetensors \
     "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/vae/minimax_h3_vae.safetensors"
 
-# 5. ハンドラーとワークフローのコピー
+# 6. ハンドラーとワークフローのコピー
 COPY handler.py /handler.py
 COPY workflow_minimax_h3.json /workflow_minimax_h3.json
 
