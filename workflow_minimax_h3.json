@@ -2,21 +2,53 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "minimax_h3_i2v_fp8.safetensors",
-      "weight_dtype": "fp8_e4m3fn"
+      "unet_name": "minimax_h3_fl2va_pruned_fp8_scaled.safetensors",
+      "weight_dtype": "default"
     }
   },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
-      "type": "wan"
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax_h3"
     }
   },
   "3": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "minimax_h3_vae.safetensors"
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "minimax_h3_turbo_8steps.safetensors",
+      "strength_model": 1.0,
+      "model": ["1", 0]
+    }
+  },
+  "5": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors",
+      "strength_model": 0.0,
+      "model": ["4", 0]
+    }
+  },
+  "6": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors",
+      "strength_model": 0.0,
+      "model": ["5", 0]
+    }
+  },
+  "7": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "lora_name": "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors",
+      "strength_model": 0.0,
+      "model": ["6", 0]
     }
   },
   "10": {
@@ -25,10 +57,20 @@
       "image": "input.png"
     }
   },
+  "11": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "upscale_method": "lanczos",
+      "width": 832,
+      "height": 480,
+      "crop": "center",
+      "image": ["10", 0]
+    }
+  },
   "20": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "I2V, starting from the exact input image, smooth natural motion.",
+      "text": "smooth natural motion",
       "clip": ["2", 0]
     }
   },
@@ -40,27 +82,31 @@
     }
   },
   "30": {
-    "class_type": "EmptyHunyuanLatentVideo",
+    "class_type": "WanImageToVideo",
     "inputs": {
       "width": 832,
       "height": 480,
       "length": 81,
-      "batch_size": 1
+      "batch_size": 1,
+      "positive": ["20", 0],
+      "negative": ["21", 0],
+      "vae": ["3", 0],
+      "start_image": ["11", 0]
     }
   },
   "40": {
     "class_type": "KSampler",
     "inputs": {
       "seed": 42,
-      "steps": 6,
+      "steps": 8,
       "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "simple",
       "denoise": 1.0,
-      "model": ["1", 0],
-      "positive": ["20", 0],
-      "negative": ["21", 0],
-      "latent_image": ["30", 0]
+      "model": ["7", 0],
+      "positive": ["30", 0],
+      "negative": ["30", 1],
+      "latent_image": ["30", 2]
     }
   },
   "45": {
