@@ -9,17 +9,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     update-ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# キャッシュをリセットして PyTorch を 2.6+ へ確実にアップグレード
-ARG CACHEBUST=20261203
-RUN pip uninstall -y torch torchvision torchaudio && \
-    pip install --no-cache-dir torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124 && \
-    python -c "import torch; print('PyTorch version:', torch.__version__)"
-
-# 2. ComfyUI 本体の取得と依存パッケージのインストール
-RUN git clone https://github.com/comfyanonymous/ComfyUI.git /comfyui && \
+# 2. PyTorch アップグレードと ComfyUI 本体のインストール
+RUN pip install --no-cache-dir --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124 && \
+    git clone https://github.com/comfyanonymous/ComfyUI.git /comfyui && \
     cd /comfyui && \
     pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir runpod requests huggingface_hub
+
+# 2.5 comfy_kitchen の list[int] 型注釈エラーを自動パッチ修正
+RUN python -c "import pathlib, comfy_kitchen; p = pathlib.Path(comfy_kitchen.__file__).parent / 'backends/eager/conv3d.py'; txt = p.read_text(); txt = 'from typing import Sequence\n' + txt.replace('list[int]', 'Sequence[int]'); p.write_text(txt); print('Patched conv3d.py successfully')"
 
 # 3. 動画書き出し用（VHS）および補助ノードの導入
 RUN cd /comfyui/custom_nodes && \
@@ -29,7 +27,7 @@ RUN cd /comfyui/custom_nodes && \
     pip install --no-cache-dir -r ComfyUI-KJNodes/requirements.txt
 
 # 4. モデルの配置ディレクトリ作成
-RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /comfyui/models/vae
+RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /comfyui/models/vae /comfyui/models/loras
 
 # 5. 実在する Comfy-Org リポジトリからテキストエンコーダをダウンロード
 RUN curl -fSL -o /comfyui/models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors \
