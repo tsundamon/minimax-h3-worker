@@ -4,6 +4,7 @@ import time
 import uuid
 import base64
 import urllib.request
+import urllib.error
 import subprocess
 import runpod
 
@@ -16,7 +17,6 @@ COMFY_LOG = "/tmp/comfyui_boot.log"
 os.makedirs(INPUT_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# ComfyUIの出力をすべてログファイルに記録して起動
 log_file = open(COMFY_LOG, "w", encoding="utf-8")
 comfy_proc = subprocess.Popen(
     ["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188"],
@@ -49,8 +49,12 @@ def queue_prompt(prompt_workflow, client_id):
         data=data,
         headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req) as res:
-        return json.loads(res.read())
+    try:
+        with urllib.request.urlopen(req) as res:
+            return json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"ComfyUI HTTP {e.code}: {err_body}")
 
 def get_history(prompt_id):
     with urllib.request.urlopen(f"http://{COMFY_HOST}/history/{prompt_id}") as res:
@@ -64,9 +68,11 @@ def handler(job):
     width = int(job_input.get("width", 832))
     height = int(job_input.get("height", 480))
     length = int(job_input.get("length", 81))
-    steps = int(job_input.get("steps", 6))
+    steps = int(job_input.get("steps", 8))
     cfg = float(job_input.get("cfg", 1.0))
     seed = int(job_input.get("seed", 42))
+    use_turbo = bool(job_input.get("use_turbo", True))
+    loras = job_input.get("loras", [])  # [{"name": "01_xxx.safetensors", "strength": 0.8}, ...]
 
     if not image_b64:
         return {"error": "image_base64 is required"}
@@ -82,6 +88,8 @@ def handler(job):
             wf = json.load(f)
 
         wf["10"]["inputs"]["image"] = input_filename
+        wf["11"]["inputs"]["width"] = width
+        wf["11"]["inputs"]["height"] = height
         wf["20"]["inputs"]["text"] = prompt_text
         wf["21"]["inputs"]["text"] = neg_prompt
         wf["30"]["inputs"]["width"] = width
@@ -91,6 +99,28 @@ def handler(job):
         wf["40"]["inputs"]["steps"] = steps
         wf["40"]["inputs"]["cfg"] = cfg
         wf["50"]["inputs"]["filename_prefix"] = f"out_{req_id}"
+
+        # Turbo ノードの接続制御
+        current_model_ref = ["1", 0]
+        if use_turbo:
+            wf["4"]["inputs"]["model"] = current_model_ref
+            wf["4"]["inputs"]["strength_model"] = 1.0
+            current_model_ref = ["4", 0]
+        else:
+            del wf["4"]
+
+        # カスタム LoRA（最大3スロット）の動的接続
+        lora_node_ids = ["5", "6", "7"]
+        for idx, node_id in enumerate(lora_node_ids):
+            if idx < len(loras) and loras[idx].get("name") and float(loras[idx].get("strength", 0)) != 0:
+                wf[node_id]["inputs"]["lora_name"] = loras[idx]["name"]
+                wf[node_id]["inputs"]["strength_model"] = float(loras[idx]["strength"])
+                wf[node_id]["inputs"]["model"] = current_model_ref
+                current_model_ref = [node_id, 0]
+            else:
+                del wf[node_id]
+
+        wf["40"]["inputs"]["model"] = current_model_ref
 
         client_id = str(uuid.uuid4())
         queued = queue_prompt(wf, client_id)
