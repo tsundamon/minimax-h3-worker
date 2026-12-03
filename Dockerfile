@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir --upgrade torch torchvision torchaudio --index-ur
 
 # 2.5 comfy_kitchen の list[int] 型注釈エラーをインポートせずに自動パッチ修正
 RUN python -c "import site, pathlib; [p.write_text('from typing import Sequence\n' + p.read_text().replace('list[int]', 'Sequence[int]')) for sp in site.getsitepackages() for p in [pathlib.Path(sp)/'comfy_kitchen/backends/eager/conv3d.py'] if p.exists()]; print('Patched conv3d.py successfully')"
+
 # 3. 動画書き出し用（VHS）および補助ノードの導入
 RUN cd /comfyui/custom_nodes && \
     git clone https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git && \
