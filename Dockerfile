@@ -25,17 +25,17 @@ RUN cd /comfyui/custom_nodes && \
 # 4. モデルの配置ディレクトリ作成
 RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /comfyui/models/vae /comfyui/models/loras
 
-# 5. MiniMax H3 ベースモデル・テキストエンコーダ・Video VAE のダウンロード（Comfy-Org公式軽量FP8セット）
+# 5. MiniMax H3 ベースモデル・テキストエンコーダ・Video VAE のダウンロード（実在URL確定版）
 RUN curl -fSL -o /comfyui/models/diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors \
-    "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors" && \
+    "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors?download=true" && \
     curl -fSL -o /comfyui/models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors \
-    "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" && \
+    "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors?download=true" && \
     curl -fSL -o /comfyui/models/vae/minimax_h3_video_vae_fp16.safetensors \
-    "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/vae/minimax_h3_video_vae_fp16.safetensors"
+    "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors?download=true"
 
-# 6. Turbo（8ステップ高速化）LoRA のダウンロード
-RUN curl -fSL -o /comfyui/models/loras/minimax_h3_turbo_8steps.safetensors \
-    "https://huggingface.co/Comfy-Org/MiniMax-H3_repackaged/resolve/main/split_files/loras/minimax_h3_turbo_8steps.safetensors"
+# 6. Turbo（8ステップ高速化）LoRA のダウンロード（実在URL確定版）
+RUN curl -fSL -o /comfyui/models/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors \
+    "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors?download=true"
 
 # 7. 指定された Civitai MiniMax H3 用 LoRA 12本の一括ダウンロード
 RUN TOKEN="c879d68b49e0b217aee0cf61001d03e0" && \
