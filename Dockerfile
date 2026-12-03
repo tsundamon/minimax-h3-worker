@@ -42,3 +42,4 @@ COPY handler.py /handler.py
 COPY workflow_minimax_h3.json /workflow_minimax_h3.json
 
 CMD ["python", "-u", "/handler.py"]
+
