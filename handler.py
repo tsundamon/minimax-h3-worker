@@ -36,8 +36,10 @@ CIVITAI_LORAS = {
     "12_Better_Titfuck_v095.safetensors": f"https://civitai.com/api/download/models/3264280?fileId=3147835&token={CIVITAI_TOKEN}",
 }
 
-def download_one_lora(item):
-    filename, url = item
+def download_one_lora(filename):
+    url = CIVITAI_LORAS.get(filename)
+    if not url:
+        return
     dest = os.path.join(LORA_DIR, filename)
     if os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024:
         return
@@ -55,16 +57,21 @@ def download_one_lora(item):
         print(f"Failed to download {filename}: {e}", flush=True)
         if os.path.exists(tmp_dest):
             os.remove(tmp_dest)
+        raise RuntimeError(f"LoRA download failed ({filename}): {e}")
 
-def download_all_loras():
-    print("Downloading 12 Civitai LoRAs in parallel...", flush=True)
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        list(ex.map(download_one_lora, CIVITAI_LORAS.items()))
-    print("All Civitai LoRAs ready.", flush=True)
-
-# ComfyUI起動と並行して12本のLoRAをダウンロード
-lora_executor = ThreadPoolExecutor(max_workers=1)
-lora_future = lora_executor.submit(download_all_loras)
+def ensure_selected_loras(loras):
+    """リクエストで実際に選択されたLoRAのみ並列ダウンロード（未選択時は0秒）"""
+    needed = []
+    for item in loras:
+        name = item.get("name")
+        strength = float(item.get("strength", 0))
+        if name and strength != 0 and name in CIVITAI_LORAS:
+            dest = os.path.join(LORA_DIR, name)
+            if not (os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024):
+                needed.append(name)
+    if needed:
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            list(ex.map(download_one_lora, set(needed)))
 
 log_file = open(COMFY_LOG, "w", encoding="utf-8")
 comfy_proc = subprocess.Popen(
@@ -89,7 +96,6 @@ def wait_for_comfy():
     raise RuntimeError("ComfyUI server failed to start within 180s")
 
 wait_for_comfy()
-lora_future.result()
 
 def get_object_info(node_name):
     try:
@@ -99,7 +105,7 @@ def get_object_info(node_name):
         return {}
 
 def resolve_minimax_nodes(wf):
-    """ComfyUIの実環境から有効なCLIPLoaderのtypeとI2Vノード名を自動判定して反映"""
+    """ComfyUIの実環境からCLIPLoaderのtypeとI2Vノード名・出力スロットを自動配線"""
     clip_info = get_object_info("CLIPLoader")
     valid_types = (
         clip_info.get("CLIPLoader", {})
@@ -117,11 +123,41 @@ def resolve_minimax_nodes(wf):
             if mm_matches:
                 wf["2"]["inputs"]["type"] = mm_matches[0]
 
+    # I2Vノードと出力スロット（LATENT / CONDITIONING）を動的に配線
+    selected_i2v = "WanImageToVideo"
+    node_meta = {}
     for i2v_node in ["MiniMaxImageToVideo", "MinimaxImageToVideo", "HunyuanImageToVideo", "WanImageToVideo"]:
         info = get_object_info(i2v_node)
         if i2v_node in info:
-            wf["30"]["class_type"] = i2v_node
+            selected_i2v = i2v_node
+            node_meta = info[i2v_node]
             break
+
+    wf["30"]["class_type"] = selected_i2v
+    outputs = node_meta.get("output", [])
+    req_inputs = node_meta.get("input", {}).get("required", {})
+    opt_inputs = node_meta.get("input", {}).get("optional", {})
+    all_inputs = {**req_inputs, **opt_inputs}
+
+    # 不要な入力キーを削除（例：positive/negativeを受け取らないI2Vノード対策）
+    for k in list(wf["30"]["inputs"].keys()):
+        if all_inputs and k not in all_inputs:
+            del wf["30"]["inputs"][k]
+
+    # KSampler(ノード40)への出力インデックスを自動判定
+    if "LATENT" in outputs:
+        latent_idx = outputs.index("LATENT")
+        wf["40"]["inputs"]["latent_image"] = ["30", latent_idx]
+    else:
+        wf["40"]["inputs"]["latent_image"] = ["30", 0]
+
+    cond_indices = [i for i, o in enumerate(outputs) if o == "CONDITIONING"]
+    if len(cond_indices) >= 2:
+        wf["40"]["inputs"]["positive"] = ["30", cond_indices[0]]
+        wf["40"]["inputs"]["negative"] = ["30", cond_indices[1]]
+    else:
+        wf["40"]["inputs"]["positive"] = ["20", 0]
+        wf["40"]["inputs"]["negative"] = ["21", 0]
 
 def queue_prompt(prompt_workflow, client_id):
     p = {"prompt": prompt_workflow, "client_id": client_id}
@@ -159,6 +195,9 @@ def handler(job):
     if not image_b64:
         return {"error": "image_base64 is required"}
 
+    # リクエストされたLoRAのみオンデマンド取得
+    ensure_selected_loras(loras)
+
     req_id = str(uuid.uuid4())
     input_filename = f"in_{req_id}.png"
     input_filepath = os.path.join(INPUT_DIR, input_filename)
@@ -168,8 +207,6 @@ def handler(job):
     try:
         with open(WORKFLOW_PATH, "r", encoding="utf-8") as f:
             wf = json.load(f)
-
-        resolve_minimax_nodes(wf)
 
         wf["10"]["inputs"]["image"] = input_filename
         wf["11"]["inputs"]["width"] = width
@@ -183,6 +220,8 @@ def handler(job):
         wf["40"]["inputs"]["steps"] = steps
         wf["40"]["inputs"]["cfg"] = cfg
         wf["50"]["inputs"]["filename_prefix"] = f"out_{req_id}"
+
+        resolve_minimax_nodes(wf)
 
         # Turbo ノードの接続制御
         current_model_ref = ["1", 0]
