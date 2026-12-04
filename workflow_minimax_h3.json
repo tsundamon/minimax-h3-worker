@@ -10,7 +10,8 @@
     "class_type": "CLIPLoader",
     "inputs": {
       "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-      "type": "minimax_h3"
+      "type": "minimax",
+      "device": "default"
     }
   },
   "3": {
@@ -22,33 +23,33 @@
   "4": {
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
+      "model": ["1", 0],
       "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
-      "strength_model": 1.0,
-      "model": ["1", 0]
+      "strength_model": 1.0
     }
   },
   "5": {
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
-      "lora_name": "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors",
-      "strength_model": 0.0,
-      "model": ["4", 0]
+      "model": ["4", 0],
+      "lora_name": "",
+      "strength_model": 1.0
     }
   },
   "6": {
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
-      "lora_name": "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors",
-      "strength_model": 0.0,
-      "model": ["5", 0]
+      "model": ["5", 0],
+      "lora_name": "",
+      "strength_model": 1.0
     }
   },
   "7": {
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
-      "lora_name": "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors",
-      "strength_model": 0.0,
-      "model": ["6", 0]
+      "model": ["6", 0],
+      "lora_name": "",
+      "strength_model": 1.0
     }
   },
   "10": {
@@ -60,75 +61,83 @@
   "11": {
     "class_type": "ImageScale",
     "inputs": {
+      "image": ["10", 0],
       "upscale_method": "lanczos",
       "width": 832,
       "height": 480,
-      "crop": "center",
-      "image": ["10", 0]
-    }
-  },
-  "20": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "smooth natural motion",
-      "clip": ["2", 0]
-    }
-  },
-  "21": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "low quality, blurry, distorted",
-      "clip": ["2", 0]
+      "crop": "center"
     }
   },
   "30": {
-    "class_type": "WanImageToVideo",
+    "class_type": "MiniMaxH3ImageToVideo",
     "inputs": {
+      "clip": ["2", 0],
+      "vae": ["3", 0],
+      "first_frame": ["11", 0],
+      "prompt": "",
       "width": 832,
       "height": 480,
-      "length": 81,
-      "batch_size": 1,
-      "positive": ["20", 0],
-      "negative": ["21", 0],
-      "vae": ["3", 0],
-      "start_image": ["11", 0]
+      "length": 73
     }
   },
-  "40": {
-    "class_type": "KSampler",
+  "41": {
+    "class_type": "RandomNoise",
     "inputs": {
-      "seed": 42,
-      "steps": 8,
-      "cfg": 1.0,
-      "sampler_name": "euler",
-      "scheduler": "simple",
-      "denoise": 1.0,
+      "noise_seed": 42
+    }
+  },
+  "42": {
+    "class_type": "BasicGuider",
+    "inputs": {
       "model": ["7", 0],
-      "positive": ["30", 0],
-      "negative": ["30", 1],
-      "latent_image": ["30", 2]
+      "conditioning": ["30", 0]
+    }
+  },
+  "43": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "res_multistep"
+    }
+  },
+  "44": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": ["7", 0],
+      "scheduler": "simple",
+      "steps": 8,
+      "denoise": 1.0
     }
   },
   "45": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": ["41", 0],
+      "guider": ["42", 0],
+      "sampler": ["43", 0],
+      "sigmas": ["44", 0],
+      "latent_image": ["30", 1]
+    }
+  },
+  "46": {
     "class_type": "VAEDecode",
     "inputs": {
-      "samples": ["40", 0],
+      "samples": ["45", 0],
       "vae": ["3", 0]
     }
   },
   "50": {
     "class_type": "VHS_VideoCombine",
     "inputs": {
-      "frame_rate": 16,
+      "images": ["46", 0],
+      "frame_rate": 24,
       "loop_count": 0,
-      "filename_prefix": "out_minimax",
+      "filename_prefix": "MiniMaxH3",
       "format": "video/h264-mp4",
       "pix_fmt": "yuv420p",
-      "crf": 14,
-      "save_metadata": false,
+      "crf": 19,
+      "save_metadata": true,
       "pingpong": false,
-      "save_output": true,
-      "images": ["45", 0]
+      "save_output": true
     }
   }
 }
