@@ -104,8 +104,29 @@ def get_object_info(node_name):
     except Exception:
         return {}
 
+def fill_missing_required_inputs(node_inputs, req_spec):
+    """ComfyUIノードの必須入力定義を参照し、未設定の項目に有効なデフォルト値を自動補完する"""
+    for key, spec in req_spec.items():
+        if key in node_inputs:
+            continue
+        if not isinstance(spec, list) or len(spec) == 0:
+            continue
+        type_or_choices = spec[0]
+        opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+
+        if isinstance(type_or_choices, list) and len(type_or_choices) > 0:
+            node_inputs[key] = opts.get("default", type_or_choices[0])
+        elif type_or_choices == "INT":
+            node_inputs[key] = opts.get("default", 1)
+        elif type_or_choices == "FLOAT":
+            node_inputs[key] = opts.get("default", 1.0)
+        elif type_or_choices == "BOOLEAN":
+            node_inputs[key] = opts.get("default", True)
+        elif type_or_choices == "STRING":
+            node_inputs[key] = opts.get("default", "")
+
 def resolve_minimax_nodes(wf):
-    """ComfyUIの実環境からCLIPLoaderのtypeとI2Vノード名・出力スロットを自動配線"""
+    """ComfyUIの実環境からCLIPLoaderのtypeとI2Vノード名・必須入力・出力スロットを自動配線"""
     clip_info = get_object_info("CLIPLoader")
     valid_types = (
         clip_info.get("CLIPLoader", {})
@@ -123,7 +144,6 @@ def resolve_minimax_nodes(wf):
             if mm_matches:
                 wf["2"]["inputs"]["type"] = mm_matches[0]
 
-    # I2Vノードと出力スロット（LATENT / CONDITIONING）を動的に配線
     selected_i2v = "WanImageToVideo"
     node_meta = {}
     for i2v_node in ["MiniMaxImageToVideo", "MinimaxImageToVideo", "HunyuanImageToVideo", "WanImageToVideo"]:
@@ -139,10 +159,13 @@ def resolve_minimax_nodes(wf):
     opt_inputs = node_meta.get("input", {}).get("optional", {})
     all_inputs = {**req_inputs, **opt_inputs}
 
-    # 不要な入力キーを削除（例：positive/negativeを受け取らないI2Vノード対策）
+    # 不要な入力キーを削除
     for k in list(wf["30"]["inputs"].keys()):
         if all_inputs and k not in all_inputs:
             del wf["30"]["inputs"][k]
+
+    # 不足している必須入力（guidance_type 等）を自動補完
+    fill_missing_required_inputs(wf["30"]["inputs"], req_inputs)
 
     # KSampler(ノード40)への出力インデックスを自動判定
     if "LATENT" in outputs:
@@ -195,7 +218,6 @@ def handler(job):
     if not image_b64:
         return {"error": "image_base64 is required"}
 
-    # リクエストされたLoRAのみオンデマンド取得
     ensure_selected_loras(loras)
 
     req_id = str(uuid.uuid4())
@@ -223,7 +245,6 @@ def handler(job):
 
         resolve_minimax_nodes(wf)
 
-        # Turbo ノードの接続制御
         current_model_ref = ["1", 0]
         if use_turbo:
             wf["4"]["inputs"]["model"] = current_model_ref
@@ -232,7 +253,6 @@ def handler(job):
         else:
             del wf["4"]
 
-        # カスタム LoRA（最大3スロット）の動的接続
         lora_node_ids = ["5", "6", "7"]
         for idx, node_id in enumerate(lora_node_ids):
             if idx < len(loras) and loras[idx].get("name") and float(loras[idx].get("strength", 0)) != 0:
