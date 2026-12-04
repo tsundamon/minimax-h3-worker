@@ -175,24 +175,20 @@ def resolve_minimax_nodes(wf, prompt_text, neg_prompt):
     opt_inputs = node_meta.get("input", {}).get("optional", {})
     all_inputs = {**req_inputs, **opt_inputs}
 
-    # MiniMaxH3ImageToVideo 用の直接入力（clip / image / prompt / negative_prompt）を配線
+    # デバッグ確認用: 検出されたI2Vノードの全入力スロット定義を出力
+    print(f"[DEBUG] Selected I2V node: {selected_i2v}, inputs_spec={json.dumps(all_inputs)}, outputs={outputs}", flush=True)
+
+    # MiniMaxH3ImageToVideo 用の直接入力（clip / vae）を配線
     if "clip" in all_inputs:
         wf["30"]["inputs"]["clip"] = ["2", 0]
     if "vae" in all_inputs:
         wf["30"]["inputs"]["vae"] = ["3", 0]
 
-    # 開始画像入力（image / start_image / first_image のいずれか一致するものに接続）
-    image_connected = False
-    for img_key in ["image", "start_image", "first_image"]:
-        if img_key in all_inputs:
-            wf["30"]["inputs"][img_key] = ["11", 0]
-            image_connected = True
-            break
-    if not image_connected:
-        for k, spec in req_inputs.items():
-            if isinstance(spec, list) and len(spec) > 0 and spec[0] == "IMAGE":
+    # 開始画像入力（required / optional 問わず、last/end 以外の全 IMAGE 型スロットに元画像 ["11", 0] を接続）
+    for k, spec in all_inputs.items():
+        if isinstance(spec, list) and len(spec) > 0 and spec[0] == "IMAGE":
+            if "last" not in k.lower() and "end" not in k.lower():
                 wf["30"]["inputs"][k] = ["11", 0]
-                break
 
     # プロンプト文字列の直接入力
     if "prompt" in all_inputs:
@@ -239,12 +235,14 @@ def resolve_minimax_nodes(wf, prompt_text, neg_prompt):
     if len(cond_indices) >= 2:
         wf["40"]["inputs"]["positive"] = ["30", cond_indices[0]]
         wf["40"]["inputs"]["negative"] = ["30", cond_indices[1]]
-        # MiniMaxH3ImageToVideo 自身が CONDITIONING を出す場合、不要な 20/21 を削除
         wf.pop("20", None)
         wf.pop("21", None)
     else:
         wf["40"]["inputs"]["positive"] = ["20", 0]
         wf["40"]["inputs"]["negative"] = ["21", 0]
+
+    # デバッグ確認用: 実際に組み立てられた node30 の設定をログ出力
+    print(f"[DEBUG] Sent node30: {json.dumps(wf['30'])}", flush=True)
 
 def queue_prompt(prompt_workflow, client_id):
     p = {"prompt": prompt_workflow, "client_id": client_id}
