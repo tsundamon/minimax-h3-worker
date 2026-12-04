@@ -41,6 +41,40 @@ def wait_for_comfy():
 
 wait_for_comfy()
 
+def get_object_info(node_name):
+    try:
+        with urllib.request.urlopen(f"http://{COMFY_HOST}/object_info/{node_name}", timeout=5) as res:
+            return json.loads(res.read())
+    except Exception:
+        return {}
+
+def resolve_minimax_nodes(wf):
+    """ComfyUIの実環境から有効なCLIPLoaderのtypeとI2Vノード名を自動判定して反映"""
+    clip_info = get_object_info("CLIPLoader")
+    valid_types = (
+        clip_info.get("CLIPLoader", {})
+        .get("input", {})
+        .get("required", {})
+        .get("type", [[]])[0]
+    )
+    if valid_types:
+        # minimax / minimax_h3 / qwen の優先順で一致するものを選択
+        for candidate in ["minimax", "minimax_h3", "minimax_video", "qwen_image", "wan"]:
+            if candidate in valid_types:
+                wf["2"]["inputs"]["type"] = candidate
+                break
+        else:
+            mm_matches = [t for t in valid_types if "minimax" in t.lower() or "qwen" in t.lower()]
+            if mm_matches:
+                wf["2"]["inputs"]["type"] = mm_matches[0]
+
+    # MiniMax H3 専用の I2V ノードが存在すれば優先使用（なければ WanImageToVideo を維持）
+    for i2v_node in ["MiniMaxImageToVideo", "MinimaxImageToVideo", "HunyuanImageToVideo", "WanImageToVideo"]:
+        info = get_object_info(i2v_node)
+        if i2v_node in info:
+            wf["30"]["class_type"] = i2v_node
+            break
+
 def queue_prompt(prompt_workflow, client_id):
     p = {"prompt": prompt_workflow, "client_id": client_id}
     data = json.dumps(p).encode("utf-8")
@@ -72,7 +106,7 @@ def handler(job):
     cfg = float(job_input.get("cfg", 1.0))
     seed = int(job_input.get("seed", 42))
     use_turbo = bool(job_input.get("use_turbo", True))
-    loras = job_input.get("loras", [])  # [{"name": "01_xxx.safetensors", "strength": 0.8}, ...]
+    loras = job_input.get("loras", [])
 
     if not image_b64:
         return {"error": "image_base64 is required"}
@@ -86,6 +120,8 @@ def handler(job):
     try:
         with open(WORKFLOW_PATH, "r", encoding="utf-8") as f:
             wf = json.load(f)
+
+        resolve_minimax_nodes(wf)
 
         wf["10"]["inputs"]["image"] = input_filename
         wf["11"]["inputs"]["width"] = width
