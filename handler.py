@@ -12,13 +12,34 @@ import runpod
 COMFY_HOST = "127.0.0.1:8188"
 INPUT_DIR = "/comfyui/input"
 OUTPUT_DIR = "/comfyui/output"
+DIFFUSION_DIR = "/comfyui/models/diffusion_models"
+TEXT_ENC_DIR = "/comfyui/models/text_encoders"
+VAE_DIR = "/comfyui/models/vae"
 LORA_DIR = "/comfyui/models/loras"
 WORKFLOW_PATH = "/workflow_minimax_h3.json"
 COMFY_LOG = "/tmp/comfyui_boot.log"
 
-os.makedirs(INPUT_DIR, exist_ok=True)
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-os.makedirs(LORA_DIR, exist_ok=True)
+for d in [INPUT_DIR, OUTPUT_DIR, DIFFUSION_DIR, TEXT_ENC_DIR, VAE_DIR, LORA_DIR]:
+    os.makedirs(d, exist_ok=True)
+
+BASE_MODELS = [
+    (
+        os.path.join(DIFFUSION_DIR, "minimax_h3_fl2va_pruned_fp8_scaled.safetensors"),
+        "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors?download=true"
+    ),
+    (
+        os.path.join(TEXT_ENC_DIR, "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"),
+        "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors?download=true"
+    ),
+    (
+        os.path.join(VAE_DIR, "minimax_h3_video_vae_fp16.safetensors"),
+        "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors?download=true"
+    ),
+    (
+        os.path.join(LORA_DIR, "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"),
+        "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors?download=true"
+    ),
+]
 
 CIVITAI_TOKEN = "c879d68b49e0b217aee0cf61001d03e0"
 CIVITAI_LORAS = {
@@ -36,15 +57,12 @@ CIVITAI_LORAS = {
     "12_Better_Titfuck_v095.safetensors": f"https://civitai.com/api/download/models/3264280?fileId=3147835&token={CIVITAI_TOKEN}",
 }
 
-def download_one_lora(filename):
-    url = CIVITAI_LORAS.get(filename)
-    if not url:
-        return
-    dest = os.path.join(LORA_DIR, filename)
+def download_file(dest, url):
     if os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024:
         return
     tmp_dest = dest + ".tmp"
     try:
+        print(f"Downloading {os.path.basename(dest)}...", flush=True)
         subprocess.run(
             ["curl", "-fSL", "--retry", "3", "-o", tmp_dest, url],
             check=True,
@@ -52,12 +70,15 @@ def download_one_lora(filename):
             stderr=subprocess.PIPE
         )
         os.replace(tmp_dest, dest)
-        print(f"Downloaded LoRA: {filename}", flush=True)
+        print(f"Completed: {os.path.basename(dest)}", flush=True)
     except Exception as e:
-        print(f"Failed to download {filename}: {e}", flush=True)
         if os.path.exists(tmp_dest):
             os.remove(tmp_dest)
-        raise RuntimeError(f"LoRA download failed ({filename}): {e}")
+        raise RuntimeError(f"Download failed ({os.path.basename(dest)}): {e}")
+
+def ensure_base_models():
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda item: download_file(item[0], item[1]), BASE_MODELS))
 
 def ensure_selected_loras(loras):
     needed = []
@@ -67,10 +88,13 @@ def ensure_selected_loras(loras):
         if name and strength != 0 and name in CIVITAI_LORAS:
             dest = os.path.join(LORA_DIR, name)
             if not (os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024):
-                needed.append(name)
+                needed.append((dest, CIVITAI_LORAS[name]))
     if needed:
         with ThreadPoolExecutor(max_workers=3) as ex:
-            list(ex.map(download_one_lora, set(needed)))
+            list(ex.map(lambda item: download_file(item[0], item[1]), set(needed)))
+
+base_executor = ThreadPoolExecutor(max_workers=1)
+base_future = base_executor.submit(ensure_base_models)
 
 log_file = open(COMFY_LOG, "w", encoding="utf-8")
 comfy_proc = subprocess.Popen(
@@ -95,6 +119,7 @@ def wait_for_comfy():
     raise RuntimeError("ComfyUI server failed to start within 180s")
 
 wait_for_comfy()
+base_future.result()
 
 def get_all_object_info():
     try:
@@ -104,7 +129,6 @@ def get_all_object_info():
         return {}
 
 def extract_combo_choices(spec):
-    """ComfyUI新旧両方のCOMBO定義形式から選択肢リストを確実に抽出"""
     if not isinstance(spec, list) or len(spec) == 0:
         return []
     first = spec[0]
@@ -114,7 +138,7 @@ def extract_combo_choices(spec):
         return spec[1].get("options", [])
     return []
 
-def resolve_minimax_nodes(wf):
+def resolve_minimax_nodes(wf, prompt_text, neg_prompt):
     all_nodes = get_all_object_info()
 
     # 1. CLIPLoader の type を解決
@@ -130,14 +154,14 @@ def resolve_minimax_nodes(wf):
             if mm_matches:
                 wf["2"]["inputs"]["type"] = mm_matches[0]
 
-    # 2. MiniMax H3 専用の I2V ノードを全ノード定義から検索（なければ HunyuanImageToVideo / WanImageToVideo）
+    # 2. MiniMaxH3ImageToVideo を優先検索
     minimax_i2v_candidates = [
         k for k in all_nodes.keys()
         if "minimax" in k.lower() and ("image" in k.lower() or "video" in k.lower() or "fl2v" in k.lower() or "i2v" in k.lower())
     ]
     search_order = minimax_i2v_candidates + ["HunyuanImageToVideo", "WanImageToVideo"]
 
-    selected_i2v = "WanImageToVideo"
+    selected_i2v = "MiniMaxH3ImageToVideo"
     node_meta = {}
     for candidate_node in search_order:
         if candidate_node in all_nodes:
@@ -151,12 +175,37 @@ def resolve_minimax_nodes(wf):
     opt_inputs = node_meta.get("input", {}).get("optional", {})
     all_inputs = {**req_inputs, **opt_inputs}
 
-    # guidance_type が必須なら選択肢の先頭（または "v1 (concat)"）を明示セット
+    # MiniMaxH3ImageToVideo 用の直接入力（clip / image / prompt / negative_prompt）を配線
+    if "clip" in all_inputs:
+        wf["30"]["inputs"]["clip"] = ["2", 0]
+    if "vae" in all_inputs:
+        wf["30"]["inputs"]["vae"] = ["3", 0]
+
+    # 開始画像入力（image / start_image / first_image のいずれか一致するものに接続）
+    image_connected = False
+    for img_key in ["image", "start_image", "first_image"]:
+        if img_key in all_inputs:
+            wf["30"]["inputs"][img_key] = ["11", 0]
+            image_connected = True
+            break
+    if not image_connected:
+        for k, spec in req_inputs.items():
+            if isinstance(spec, list) and len(spec) > 0 and spec[0] == "IMAGE":
+                wf["30"]["inputs"][k] = ["11", 0]
+                break
+
+    # プロンプト文字列の直接入力
+    if "prompt" in all_inputs:
+        wf["30"]["inputs"]["prompt"] = prompt_text
+    if "negative_prompt" in all_inputs:
+        wf["30"]["inputs"]["negative_prompt"] = neg_prompt
+
+    # guidance_type が必須なら選択肢の先頭を明示セット
     if "guidance_type" in req_inputs:
         choices = extract_combo_choices(req_inputs["guidance_type"])
         wf["30"]["inputs"]["guidance_type"] = choices[0] if choices else "v1 (concat)"
 
-    # その他不足している必須入力をすべて補完（新旧COMBO形式対応）
+    # その他不足している必須入力をすべて補完
     for key, spec in req_inputs.items():
         if key in wf["30"]["inputs"]:
             continue
@@ -190,6 +239,9 @@ def resolve_minimax_nodes(wf):
     if len(cond_indices) >= 2:
         wf["40"]["inputs"]["positive"] = ["30", cond_indices[0]]
         wf["40"]["inputs"]["negative"] = ["30", cond_indices[1]]
+        # MiniMaxH3ImageToVideo 自身が CONDITIONING を出す場合、不要な 20/21 を削除
+        wf.pop("20", None)
+        wf.pop("21", None)
     else:
         wf["40"]["inputs"]["positive"] = ["20", 0]
         wf["40"]["inputs"]["negative"] = ["21", 0]
@@ -255,7 +307,7 @@ def handler(job):
         wf["40"]["inputs"]["cfg"] = cfg
         wf["50"]["inputs"]["filename_prefix"] = f"out_{req_id}"
 
-        resolve_minimax_nodes(wf)
+        resolve_minimax_nodes(wf, prompt_text, neg_prompt)
 
         current_model_ref = ["1", 0]
         if use_turbo:
