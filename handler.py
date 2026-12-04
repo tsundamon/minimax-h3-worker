@@ -6,16 +6,65 @@ import base64
 import urllib.request
 import urllib.error
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import runpod
 
 COMFY_HOST = "127.0.0.1:8188"
 INPUT_DIR = "/comfyui/input"
 OUTPUT_DIR = "/comfyui/output"
+LORA_DIR = "/comfyui/models/loras"
 WORKFLOW_PATH = "/workflow_minimax_h3.json"
 COMFY_LOG = "/tmp/comfyui_boot.log"
 
 os.makedirs(INPUT_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(LORA_DIR, exist_ok=True)
+
+CIVITAI_TOKEN = "c879d68b49e0b217aee0cf61001d03e0"
+CIVITAI_LORAS = {
+    "01_DR34ML4Y_All-In-One_NSFW_P1.safetensors": f"https://civitai.com/api/download/models/3405852?fileId=3297235&token={CIVITAI_TOKEN}",
+    "02_MiniMax_H3_NSFW_Unlocked_V3.safetensors": f"https://civitai.com/api/download/models/3446226?fileId=3345243&token={CIVITAI_TOKEN}",
+    "03_F4C3SPL4SH_Cumshot_v1.safetensors": f"https://civitai.com/api/download/models/3334780?fileId=3316861&token={CIVITAI_TOKEN}",
+    "04_HMCumshot_V2.safetensors": f"https://civitai.com/api/download/models/3441237?fileId=3339252&token={CIVITAI_TOKEN}",
+    "05_Epic_Cumshots_H3_ALPHA.safetensors": f"https://civitai.com/api/download/models/3202064?fileId=3083352&token={CIVITAI_TOKEN}",
+    "06_Minimax_Cumshot_v1.safetensors": f"https://civitai.com/api/download/models/3290361?fileId=3174815&token={CIVITAI_TOKEN}",
+    "07_Deepthroat_Face_Fuck_v01.safetensors": f"https://civitai.com/api/download/models/3374369?fileId=3262606&token={CIVITAI_TOKEN}",
+    "08_Darings_Deepthroat_FL2VA_v02.safetensors": f"https://civitai.com/api/download/models/3226989?fileId=3109184&token={CIVITAI_TOKEN}",
+    "09_H3_Throat_Time_v2.safetensors": f"https://civitai.com/api/download/models/3399886?fileId=3290337&token={CIVITAI_TOKEN}",
+    "10_Messy_Blowjob_H3_v1.safetensors": f"https://civitai.com/api/download/models/3399472?fileId=3289886&token={CIVITAI_TOKEN}",
+    "11_H3_VBVR_Pro.safetensors": f"https://civitai.com/api/download/models/3306139?fileId=3191174&token={CIVITAI_TOKEN}",
+    "12_Better_Titfuck_v095.safetensors": f"https://civitai.com/api/download/models/3264280?fileId=3147835&token={CIVITAI_TOKEN}",
+}
+
+def download_one_lora(item):
+    filename, url = item
+    dest = os.path.join(LORA_DIR, filename)
+    if os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024:
+        return
+    tmp_dest = dest + ".tmp"
+    try:
+        subprocess.run(
+            ["curl", "-fSL", "--retry", "3", "-o", tmp_dest, url],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE
+        )
+        os.replace(tmp_dest, dest)
+        print(f"Downloaded LoRA: {filename}", flush=True)
+    except Exception as e:
+        print(f"Failed to download {filename}: {e}", flush=True)
+        if os.path.exists(tmp_dest):
+            os.remove(tmp_dest)
+
+def download_all_loras():
+    print("Downloading 12 Civitai LoRAs in parallel...", flush=True)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(download_one_lora, CIVITAI_LORAS.items()))
+    print("All Civitai LoRAs ready.", flush=True)
+
+# ComfyUI起動と並行して12本のLoRAをダウンロード
+lora_executor = ThreadPoolExecutor(max_workers=1)
+lora_future = lora_executor.submit(download_all_loras)
 
 log_file = open(COMFY_LOG, "w", encoding="utf-8")
 comfy_proc = subprocess.Popen(
@@ -40,6 +89,7 @@ def wait_for_comfy():
     raise RuntimeError("ComfyUI server failed to start within 180s")
 
 wait_for_comfy()
+lora_future.result()
 
 def get_object_info(node_name):
     try:
@@ -58,7 +108,6 @@ def resolve_minimax_nodes(wf):
         .get("type", [[]])[0]
     )
     if valid_types:
-        # minimax / minimax_h3 / qwen の優先順で一致するものを選択
         for candidate in ["minimax", "minimax_h3", "minimax_video", "qwen_image", "wan"]:
             if candidate in valid_types:
                 wf["2"]["inputs"]["type"] = candidate
@@ -68,7 +117,6 @@ def resolve_minimax_nodes(wf):
             if mm_matches:
                 wf["2"]["inputs"]["type"] = mm_matches[0]
 
-    # MiniMax H3 専用の I2V ノードが存在すれば優先使用（なければ WanImageToVideo を維持）
     for i2v_node in ["MiniMaxImageToVideo", "MinimaxImageToVideo", "HunyuanImageToVideo", "WanImageToVideo"]:
         info = get_object_info(i2v_node)
         if i2v_node in info:
