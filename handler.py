@@ -60,7 +60,6 @@ def download_one_lora(filename):
         raise RuntimeError(f"LoRA download failed ({filename}): {e}")
 
 def ensure_selected_loras(loras):
-    """リクエストで実際に選択されたLoRAのみ並列ダウンロード（未選択時は0秒）"""
     needed = []
     for item in loras:
         name = item.get("name")
@@ -97,43 +96,30 @@ def wait_for_comfy():
 
 wait_for_comfy()
 
-def get_object_info(node_name):
+def get_all_object_info():
     try:
-        with urllib.request.urlopen(f"http://{COMFY_HOST}/object_info/{node_name}", timeout=5) as res:
+        with urllib.request.urlopen(f"http://{COMFY_HOST}/object_info", timeout=10) as res:
             return json.loads(res.read())
     except Exception:
         return {}
 
-def fill_missing_required_inputs(node_inputs, req_spec):
-    """ComfyUIノードの必須入力定義を参照し、未設定の項目に有効なデフォルト値を自動補完する"""
-    for key, spec in req_spec.items():
-        if key in node_inputs:
-            continue
-        if not isinstance(spec, list) or len(spec) == 0:
-            continue
-        type_or_choices = spec[0]
-        opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-
-        if isinstance(type_or_choices, list) and len(type_or_choices) > 0:
-            node_inputs[key] = opts.get("default", type_or_choices[0])
-        elif type_or_choices == "INT":
-            node_inputs[key] = opts.get("default", 1)
-        elif type_or_choices == "FLOAT":
-            node_inputs[key] = opts.get("default", 1.0)
-        elif type_or_choices == "BOOLEAN":
-            node_inputs[key] = opts.get("default", True)
-        elif type_or_choices == "STRING":
-            node_inputs[key] = opts.get("default", "")
+def extract_combo_choices(spec):
+    """ComfyUI新旧両方のCOMBO定義形式から選択肢リストを確実に抽出"""
+    if not isinstance(spec, list) or len(spec) == 0:
+        return []
+    first = spec[0]
+    if isinstance(first, list):
+        return first
+    if first == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
+        return spec[1].get("options", [])
+    return []
 
 def resolve_minimax_nodes(wf):
-    """ComfyUIの実環境からCLIPLoaderのtypeとI2Vノード名・必須入力・出力スロットを自動配線"""
-    clip_info = get_object_info("CLIPLoader")
-    valid_types = (
-        clip_info.get("CLIPLoader", {})
-        .get("input", {})
-        .get("required", {})
-        .get("type", [[]])[0]
-    )
+    all_nodes = get_all_object_info()
+
+    # 1. CLIPLoader の type を解決
+    clip_req = all_nodes.get("CLIPLoader", {}).get("input", {}).get("required", {})
+    valid_types = extract_combo_choices(clip_req.get("type", []))
     if valid_types:
         for candidate in ["minimax", "minimax_h3", "minimax_video", "qwen_image", "wan"]:
             if candidate in valid_types:
@@ -144,13 +130,19 @@ def resolve_minimax_nodes(wf):
             if mm_matches:
                 wf["2"]["inputs"]["type"] = mm_matches[0]
 
+    # 2. MiniMax H3 専用の I2V ノードを全ノード定義から検索（なければ HunyuanImageToVideo / WanImageToVideo）
+    minimax_i2v_candidates = [
+        k for k in all_nodes.keys()
+        if "minimax" in k.lower() and ("image" in k.lower() or "video" in k.lower() or "fl2v" in k.lower() or "i2v" in k.lower())
+    ]
+    search_order = minimax_i2v_candidates + ["HunyuanImageToVideo", "WanImageToVideo"]
+
     selected_i2v = "WanImageToVideo"
     node_meta = {}
-    for i2v_node in ["MiniMaxImageToVideo", "MinimaxImageToVideo", "HunyuanImageToVideo", "WanImageToVideo"]:
-        info = get_object_info(i2v_node)
-        if i2v_node in info:
-            selected_i2v = i2v_node
-            node_meta = info[i2v_node]
+    for candidate_node in search_order:
+        if candidate_node in all_nodes:
+            selected_i2v = candidate_node
+            node_meta = all_nodes[candidate_node]
             break
 
     wf["30"]["class_type"] = selected_i2v
@@ -159,18 +151,38 @@ def resolve_minimax_nodes(wf):
     opt_inputs = node_meta.get("input", {}).get("optional", {})
     all_inputs = {**req_inputs, **opt_inputs}
 
-    # 不要な入力キーを削除
+    # guidance_type が必須なら選択肢の先頭（または "v1 (concat)"）を明示セット
+    if "guidance_type" in req_inputs:
+        choices = extract_combo_choices(req_inputs["guidance_type"])
+        wf["30"]["inputs"]["guidance_type"] = choices[0] if choices else "v1 (concat)"
+
+    # その他不足している必須入力をすべて補完（新旧COMBO形式対応）
+    for key, spec in req_inputs.items():
+        if key in wf["30"]["inputs"]:
+            continue
+        choices = extract_combo_choices(spec)
+        opts = spec[1] if isinstance(spec, list) and len(spec) > 1 and isinstance(spec[1], dict) else {}
+        if choices:
+            wf["30"]["inputs"][key] = opts.get("default", choices[0])
+        elif isinstance(spec, list) and len(spec) > 0:
+            t = spec[0]
+            if t == "INT":
+                wf["30"]["inputs"][key] = opts.get("default", 1)
+            elif t == "FLOAT":
+                wf["30"]["inputs"][key] = opts.get("default", 1.0)
+            elif t == "BOOLEAN":
+                wf["30"]["inputs"][key] = opts.get("default", True)
+            elif t == "STRING":
+                wf["30"]["inputs"][key] = opts.get("default", "")
+
+    # ノードが受け付けない余分な入力キーを削除
     for k in list(wf["30"]["inputs"].keys()):
         if all_inputs and k not in all_inputs:
             del wf["30"]["inputs"][k]
 
-    # 不足している必須入力（guidance_type 等）を自動補完
-    fill_missing_required_inputs(wf["30"]["inputs"], req_inputs)
-
-    # KSampler(ノード40)への出力インデックスを自動判定
+    # 出力スロット（LATENT / CONDITIONING）を自動配線
     if "LATENT" in outputs:
-        latent_idx = outputs.index("LATENT")
-        wf["40"]["inputs"]["latent_image"] = ["30", latent_idx]
+        wf["40"]["inputs"]["latent_image"] = ["30", outputs.index("LATENT")]
     else:
         wf["40"]["inputs"]["latent_image"] = ["30", 0]
 
@@ -195,7 +207,7 @@ def queue_prompt(prompt_workflow, client_id):
             return json.loads(res.read())
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"ComfyUI HTTP {e.code}: {err_body}")
+        raise RuntimeError(f"ComfyUI HTTP {e.code}: {err_body} | node30={json.dumps(prompt_workflow.get('30'))}")
 
 def get_history(prompt_id):
     with urllib.request.urlopen(f"http://{COMFY_HOST}/history/{prompt_id}") as res:
