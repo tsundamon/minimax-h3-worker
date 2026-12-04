@@ -121,128 +121,11 @@ def wait_for_comfy():
 wait_for_comfy()
 base_future.result()
 
-def get_all_object_info():
-    try:
-        with urllib.request.urlopen(f"http://{COMFY_HOST}/object_info", timeout=10) as res:
-            return json.loads(res.read())
-    except Exception:
-        return {}
-
-def extract_combo_choices(spec):
-    if not isinstance(spec, list) or len(spec) == 0:
-        return []
-    first = spec[0]
-    if isinstance(first, list):
-        return first
-    if first == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
-        return spec[1].get("options", [])
-    return []
-
-def resolve_minimax_nodes(wf, prompt_text, neg_prompt):
-    all_nodes = get_all_object_info()
-
-    # 1. CLIPLoader の type を解決
-    clip_req = all_nodes.get("CLIPLoader", {}).get("input", {}).get("required", {})
-    valid_types = extract_combo_choices(clip_req.get("type", []))
-    if valid_types:
-        for candidate in ["minimax", "minimax_h3", "minimax_video", "qwen_image", "wan"]:
-            if candidate in valid_types:
-                wf["2"]["inputs"]["type"] = candidate
-                break
-        else:
-            mm_matches = [t for t in valid_types if "minimax" in t.lower() or "qwen" in t.lower()]
-            if mm_matches:
-                wf["2"]["inputs"]["type"] = mm_matches[0]
-
-    # 2. MiniMaxH3ImageToVideo を優先検索
-    minimax_i2v_candidates = [
-        k for k in all_nodes.keys()
-        if "minimax" in k.lower() and ("image" in k.lower() or "video" in k.lower() or "fl2v" in k.lower() or "i2v" in k.lower())
-    ]
-    search_order = minimax_i2v_candidates + ["HunyuanImageToVideo", "WanImageToVideo"]
-
-    selected_i2v = "MiniMaxH3ImageToVideo"
-    node_meta = {}
-    for candidate_node in search_order:
-        if candidate_node in all_nodes:
-            selected_i2v = candidate_node
-            node_meta = all_nodes[candidate_node]
-            break
-
-    wf["30"]["class_type"] = selected_i2v
-    outputs = node_meta.get("output", [])
-    req_inputs = node_meta.get("input", {}).get("required", {})
-    opt_inputs = node_meta.get("input", {}).get("optional", {})
-    all_inputs = {**req_inputs, **opt_inputs}
-
-    # デバッグ確認用: 検出されたI2Vノードの全入力スロット定義を出力
-    print(f"[DEBUG] Selected I2V node: {selected_i2v}, inputs_spec={json.dumps(all_inputs)}, outputs={outputs}", flush=True)
-
-    # MiniMaxH3ImageToVideo 用の直接入力（clip / vae）を配線
-    if "clip" in all_inputs:
-        wf["30"]["inputs"]["clip"] = ["2", 0]
-    if "vae" in all_inputs:
-        wf["30"]["inputs"]["vae"] = ["3", 0]
-
-    # 開始画像入力（required / optional 問わず、last/end 以外の全 IMAGE 型スロットに元画像 ["11", 0] を接続）
-    for k, spec in all_inputs.items():
-        if isinstance(spec, list) and len(spec) > 0 and spec[0] == "IMAGE":
-            if "last" not in k.lower() and "end" not in k.lower():
-                wf["30"]["inputs"][k] = ["11", 0]
-
-    # プロンプト文字列の直接入力
-    if "prompt" in all_inputs:
-        wf["30"]["inputs"]["prompt"] = prompt_text
-    if "negative_prompt" in all_inputs:
-        wf["30"]["inputs"]["negative_prompt"] = neg_prompt
-
-    # guidance_type が必須なら選択肢の先頭を明示セット
-    if "guidance_type" in req_inputs:
-        choices = extract_combo_choices(req_inputs["guidance_type"])
-        wf["30"]["inputs"]["guidance_type"] = choices[0] if choices else "v1 (concat)"
-
-    # その他不足している必須入力をすべて補完
-    for key, spec in req_inputs.items():
-        if key in wf["30"]["inputs"]:
-            continue
-        choices = extract_combo_choices(spec)
-        opts = spec[1] if isinstance(spec, list) and len(spec) > 1 and isinstance(spec[1], dict) else {}
-        if choices:
-            wf["30"]["inputs"][key] = opts.get("default", choices[0])
-        elif isinstance(spec, list) and len(spec) > 0:
-            t = spec[0]
-            if t == "INT":
-                wf["30"]["inputs"][key] = opts.get("default", 1)
-            elif t == "FLOAT":
-                wf["30"]["inputs"][key] = opts.get("default", 1.0)
-            elif t == "BOOLEAN":
-                wf["30"]["inputs"][key] = opts.get("default", True)
-            elif t == "STRING":
-                wf["30"]["inputs"][key] = opts.get("default", "")
-
-    # ノードが受け付けない余分な入力キーを削除
-    for k in list(wf["30"]["inputs"].keys()):
-        if all_inputs and k not in all_inputs:
-            del wf["30"]["inputs"][k]
-
-    # 出力スロット（LATENT / CONDITIONING）を自動配線
-    if "LATENT" in outputs:
-        wf["40"]["inputs"]["latent_image"] = ["30", outputs.index("LATENT")]
-    else:
-        wf["40"]["inputs"]["latent_image"] = ["30", 0]
-
-    cond_indices = [i for i, o in enumerate(outputs) if o == "CONDITIONING"]
-    if len(cond_indices) >= 2:
-        wf["40"]["inputs"]["positive"] = ["30", cond_indices[0]]
-        wf["40"]["inputs"]["negative"] = ["30", cond_indices[1]]
-        wf.pop("20", None)
-        wf.pop("21", None)
-    else:
-        wf["40"]["inputs"]["positive"] = ["20", 0]
-        wf["40"]["inputs"]["negative"] = ["21", 0]
-
-    # デバッグ確認用: 実際に組み立てられた node30 の設定をログ出力
-    print(f"[DEBUG] Sent node30: {json.dumps(wf['30'])}", flush=True)
+def snap_minimax_length(raw_len):
+    """MiniMax H3 の有効フレームグリッド（17k + 5: 22, 39, 56, 73, 90...）に丸める"""
+    val = max(5, int(raw_len))
+    rem = (5 - (val % 17)) % 17
+    return val + rem
 
 def queue_prompt(prompt_workflow, client_id):
     p = {"prompt": prompt_workflow, "client_id": client_id}
@@ -257,7 +140,7 @@ def queue_prompt(prompt_workflow, client_id):
             return json.loads(res.read())
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"ComfyUI HTTP {e.code}: {err_body} | node30={json.dumps(prompt_workflow.get('30'))}")
+        raise RuntimeError(f"ComfyUI HTTP {e.code}: {err_body}")
 
 def get_history(prompt_id):
     with urllib.request.urlopen(f"http://{COMFY_HOST}/history/{prompt_id}") as res:
@@ -266,19 +149,21 @@ def get_history(prompt_id):
 def handler(job):
     job_input = job.get("input", {})
     prompt_text = job_input.get("prompt", "")
-    neg_prompt = job_input.get("negative_prompt", "low quality, blurry, distorted")
     image_b64 = job_input.get("image_base64", "")
     width = int(job_input.get("width", 832))
     height = int(job_input.get("height", 480))
-    length = int(job_input.get("length", 81))
+    length = snap_minimax_length(job_input.get("length", 73))
     steps = int(job_input.get("steps", 8))
-    cfg = float(job_input.get("cfg", 1.0))
     seed = int(job_input.get("seed", 42))
     use_turbo = bool(job_input.get("use_turbo", True))
     loras = job_input.get("loras", [])
 
     if not image_b64:
         return {"error": "image_base64 is required"}
+
+    # 解像度を公式推奨の32の倍数に揃える
+    width = max(256, (width // 32) * 32)
+    height = max(256, (height // 32) * 32)
 
     ensure_selected_loras(loras)
 
@@ -295,18 +180,18 @@ def handler(job):
         wf["10"]["inputs"]["image"] = input_filename
         wf["11"]["inputs"]["width"] = width
         wf["11"]["inputs"]["height"] = height
-        wf["20"]["inputs"]["text"] = prompt_text
-        wf["21"]["inputs"]["text"] = neg_prompt
+
+        wf["30"]["inputs"]["first_frame"] = ["11", 0]
+        wf["30"]["inputs"]["prompt"] = prompt_text
         wf["30"]["inputs"]["width"] = width
         wf["30"]["inputs"]["height"] = height
         wf["30"]["inputs"]["length"] = length
-        wf["40"]["inputs"]["seed"] = seed
-        wf["40"]["inputs"]["steps"] = steps
-        wf["40"]["inputs"]["cfg"] = cfg
+
+        wf["41"]["inputs"]["noise_seed"] = seed
+        wf["44"]["inputs"]["steps"] = steps
         wf["50"]["inputs"]["filename_prefix"] = f"out_{req_id}"
 
-        resolve_minimax_nodes(wf, prompt_text, neg_prompt)
-
+        # Turbo LoRA とカスタム LoRA（最大3スロット）のモデルチェーン接続
         current_model_ref = ["1", 0]
         if use_turbo:
             wf["4"]["inputs"]["model"] = current_model_ref
@@ -325,7 +210,9 @@ def handler(job):
             else:
                 del wf[node_id]
 
-        wf["40"]["inputs"]["model"] = current_model_ref
+        # BasicGuider と BasicScheduler に最終モデルを接続
+        wf["42"]["inputs"]["model"] = current_model_ref
+        wf["44"]["inputs"]["model"] = current_model_ref
 
         client_id = str(uuid.uuid4())
         queued = queue_prompt(wf, client_id)
